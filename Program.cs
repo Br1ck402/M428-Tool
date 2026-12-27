@@ -35,14 +35,14 @@ namespace M428Tool
 
     internal static class Config
     {
-        private static string FilePath
+        private static string[] Candidates()
         {
-            get
+            return new string[]
             {
-                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "M428Tool");
-                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                return Path.Combine(dir, "config.json");
-            }
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "M428Tool", "config.json"),
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json"),
+                Path.Combine(Path.GetTempPath(), "M428Tool", "config.json")
+            };
         }
 
         public static SettingsData Load()
@@ -58,11 +58,12 @@ namespace M428Tool
                 PrinterName = "",
                 OcrLanguage = "ru"
             };
-            try
+            foreach (string path in Candidates())
             {
-                if (File.Exists(FilePath))
+                try
                 {
-                    SettingsData saved = new JavaScriptSerializer().Deserialize<SettingsData>(File.ReadAllText(FilePath, Encoding.UTF8));
+                    if (!File.Exists(path)) continue;
+                    SettingsData saved = new JavaScriptSerializer().Deserialize<SettingsData>(File.ReadAllText(path, Encoding.UTF8));
                     if (saved != null)
                     {
                         if (!string.IsNullOrEmpty(saved.PrinterIp)) s.PrinterIp = saved.PrinterIp;
@@ -74,16 +75,27 @@ namespace M428Tool
                         if (saved.PrinterName != null) s.PrinterName = saved.PrinterName;
                         if (saved.OcrLanguage != null) s.OcrLanguage = saved.OcrLanguage;
                     }
+                    break;
                 }
+                catch { }
             }
-            catch { }
             return s;
         }
 
         public static void Save(SettingsData s)
         {
-            try { File.WriteAllText(FilePath, new JavaScriptSerializer().Serialize(s), new UTF8Encoding(false)); }
-            catch (Exception ex) { MessageBox.Show("Не удалось сохранить настройки: " + ex.Message); }
+            string json = new JavaScriptSerializer().Serialize(s);
+            foreach (string path in Candidates())
+            {
+                try
+                {
+                    string dir = Path.GetDirectoryName(path);
+                    if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllText(path, json, new UTF8Encoding(false));
+                    return;
+                }
+                catch { }
+            }
         }
     }
 
@@ -460,8 +472,9 @@ namespace M428Tool
         private RichTextBox rtbOcr;
         private TextBox txtFilePath;
         private RichTextBox rtbStatus;
-        private TextBox txtSaveDir;
+        private TextBox txtSaveDir, txtScanDir;
         private Button btnBrowseDir, btnFindPrinter, btnSaveSettings;
+        private Button btnSaveQuick, btnBrowseScanDir;
 
         private List<byte[]> pages = new List<byte[]>();
         private int currentPage = 0;
@@ -470,8 +483,8 @@ namespace M428Tool
         {
             cfg = Config.Load();
             Text = "M428 Tool — HP LaserJet Pro MFP M428dw";
-            Width = 980; Height = 720;
-            MinimumSize = new System.Drawing.Size(760, 560);
+            Width = 980; Height = 760;
+            MinimumSize = new System.Drawing.Size(780, 620);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = SystemColors.Control;
 
@@ -538,23 +551,54 @@ namespace M428Tool
             btnScan.Click += delegate { DoScan(); };
             p.Controls.Add(btnScan);
 
-            btnSave = new Button { Text = "Сохранить как...", Left = 172, Top = 92, Width = 140, Height = 36, Enabled = false };
+            btnSaveQuick = new Button { Text = "Сохранить в папку", Left = 172, Top = 92, Width = 155, Height = 36, Enabled = false };
+            btnSaveQuick.Click += delegate { SaveQuick(); };
+            p.Controls.Add(btnSaveQuick);
+
+            btnSave = new Button { Text = "Сохранить как...", Left = 337, Top = 92, Width = 130, Height = 36, Enabled = false };
             btnSave.Click += delegate { SaveCurrent(); };
             p.Controls.Add(btnSave);
 
-            btnOpenFolder = new Button { Text = "Открыть папку", Left = 322, Top = 92, Width = 130, Height = 36 };
+            btnOpenFolder = new Button { Text = "Открыть папку", Left = 477, Top = 92, Width = 120, Height = 36 };
             btnOpenFolder.Click += delegate { OpenFolder(cfg.SaveDir); };
             p.Controls.Add(btnOpenFolder);
 
-            lblScanStatus = new Label { Text = "Готово к сканированию", Left = 470, Top = 102, Width = 450, AutoEllipsis = true };
+            lblScanStatus = new Label { Text = "Готово к сканированию", Left = 610, Top = 102, Width = 340, AutoEllipsis = true };
             p.Controls.Add(lblScanStatus);
 
-            Panel view = new Panel { Left = 12, Top = 140, Width = 940, Height = 520, BackColor = Color.FromArgb(235, 238, 242), BorderStyle = BorderStyle.FixedSingle };
+            p.Controls.Add(MakeLabel("Папка сохранения:", 12, 144, 120));
+            txtScanDir = new TextBox { Text = cfg.SaveDir, Left = 135, Top = 140, Width = 720 };
+            txtScanDir.TextChanged += delegate
+            {
+                string d = txtScanDir.Text.Trim();
+                if (d.Length > 2 && Directory.Exists(d)) SetSaveDir(d);
+            };
+            txtScanDir.Leave += delegate
+            {
+                string d = txtScanDir.Text.Trim();
+                if (string.IsNullOrEmpty(d)) { txtScanDir.Text = cfg.SaveDir; return; }
+                try
+                {
+                    if (!Directory.Exists(d)) Directory.CreateDirectory(d);
+                    SetSaveDir(d);
+                }
+                catch { txtScanDir.Text = cfg.SaveDir; }
+            };
+            p.Controls.Add(txtScanDir);
+            btnBrowseScanDir = new Button { Text = "Обзор...", Left = 865, Top = 139, Width = 85, Height = 26 };
+            btnBrowseScanDir.Click += delegate
+            {
+                FolderBrowserDialog d = new FolderBrowserDialog { SelectedPath = cfg.SaveDir };
+                if (d.ShowDialog() == DialogResult.OK) SetSaveDir(d.SelectedPath);
+            };
+            p.Controls.Add(btnBrowseScanDir);
+
+            Panel view = new Panel { Left = 12, Top = 176, Width = 940, Height = 490, BackColor = Color.FromArgb(235, 238, 242), BorderStyle = BorderStyle.FixedSingle };
             preview = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(235, 238, 242) };
             view.Controls.Add(preview);
             p.Controls.Add(view);
 
-            Panel nav = new Panel { Left = 12, Top = 664, Width = 940, Height = 32 };
+            Panel nav = new Panel { Left = 12, Top = 670, Width = 940, Height = 30 };
             Button prev = new Button { Text = "◀", Width = 34, Height = 26, Left = 0 };
             prev.Click += delegate { ShowPage(currentPage - 1); };
             Button next = new Button { Text = "▶", Width = 34, Height = 26, Left = 38 };
@@ -677,12 +721,20 @@ namespace M428Tool
             btnSaveSettings.Click += delegate
             {
                 cfg.PrinterIp = ip.Text.Trim();
-                cfg.SaveDir = txtSaveDir.Text.Trim();
+                string dir = txtSaveDir.Text.Trim();
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    try
+                    {
+                        if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                        SetSaveDir(dir);
+                    }
+                    catch { MessageBox.Show("Папка недоступна: " + dir); return; }
+                }
                 cfg.PrinterName = cmbPrinters.SelectedItem != null ? cmbPrinters.SelectedItem.ToString() : "";
                 cfg.OcrLanguage = cmbOcrLang.SelectedItem != null ? cmbOcrLang.SelectedItem.ToString() : "ru";
                 Config.Save(cfg);
                 txtIp.Text = cfg.PrinterIp;
-                if (!Directory.Exists(cfg.SaveDir)) try { Directory.CreateDirectory(cfg.SaveDir); } catch { }
                 MessageBox.Show("Настройки сохранены.", "M428 Tool");
             };
             p.Controls.Add(btnSaveSettings);
@@ -692,6 +744,15 @@ namespace M428Tool
         }
 
         private string Ip { get { return txtIp.Text.Trim(); } }
+
+        private void SetSaveDir(string dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) return;
+            cfg.SaveDir = dir.Trim();
+            if (txtScanDir != null && txtScanDir.Text != cfg.SaveDir) txtScanDir.Text = cfg.SaveDir;
+            if (txtSaveDir != null && txtSaveDir.Text != cfg.SaveDir) txtSaveDir.Text = cfg.SaveDir;
+            Config.Save(cfg);
+        }
 
         private void CheckConnection()
         {
@@ -792,6 +853,7 @@ namespace M428Tool
         {
             btnScan.Enabled = !busy;
             btnOcrScanSave.Enabled = !busy;
+            btnSaveQuick.Enabled = !busy;
             Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
         }
 
@@ -810,6 +872,7 @@ namespace M428Tool
                 currentPage = 0;
                 ShowPage(0);
                 btnSave.Enabled = true;
+                btnSaveQuick.Enabled = true;
                 btnOcr.Enabled = true;
                 lblScanStatus.Text = string.Format("Получено страниц: {0} ({1}, {2} dpi)", pages.Count, usedAdf ? "УАПД" : "стекло", dpi);
             }
@@ -842,30 +905,68 @@ namespace M428Tool
             return "scan_" + DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture) + ext;
         }
 
+        private void WriteScanTo(string path)
+        {
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            if (ext == ".pdf")
+            {
+                PdfWriter.SaveJpegs(pages, path);
+            }
+            else if (ext == ".jpg" || ext == ".jpeg")
+            {
+                if (pages.Count == 1)
+                    File.WriteAllBytes(path, pages[0]);
+                else
+                {
+                    string basePath = Path.Combine(Path.GetDirectoryName(path), Path.GetFileNameWithoutExtension(path));
+                    for (int i = 0; i < pages.Count; i++)
+                        File.WriteAllBytes(basePath + "_p" + (i + 1) + ".jpg", pages[i]);
+                }
+            }
+            else throw new Exception("Поддерживаются только .pdf и .jpg");
+        }
+
+        private void SaveQuick()
+        {
+            if (pages.Count == 0) return;
+            string dir = txtScanDir.Text.Trim();
+            if (string.IsNullOrEmpty(dir)) dir = cfg.SaveDir;
+            try { if (!Directory.Exists(dir)) Directory.CreateDirectory(dir); }
+            catch { MessageBox.Show("Папка сохранения недоступна: " + dir); return; }
+            SetSaveDir(dir);
+            try
+            {
+                string baseName = "scan_" + DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
+                string path = Path.Combine(dir, baseName + (cmbFormat.SelectedIndex == 1 ? ".jpg" : ".pdf"));
+                WriteScanTo(path);
+                lblScanStatus.Text = "Сохранено: " + dir;
+            }
+            catch (Exception ex) { MessageBox.Show("Ошибка сохранения: " + ex.Message); }
+        }
+
         private void SaveCurrent()
         {
             if (pages.Count == 0) return;
-            if (!Directory.Exists(cfg.SaveDir))
+            string startDir = txtScanDir.Text.Trim();
+            if (string.IsNullOrEmpty(startDir) || !Directory.Exists(startDir)) startDir = cfg.SaveDir;
+            if (!Directory.Exists(startDir))
             {
-                try { Directory.CreateDirectory(cfg.SaveDir); }
-                catch { MessageBox.Show("Папка сохранения недоступна: " + cfg.SaveDir); return; }
+                try { Directory.CreateDirectory(startDir); }
+                catch { MessageBox.Show("Папка сохранения недоступна: " + startDir); return; }
             }
             SaveFileDialog d = new SaveFileDialog
             {
-                InitialDirectory = cfg.SaveDir,
+                InitialDirectory = startDir,
+                RestoreDirectory = true,
                 FileName = DefaultFileName(),
                 Filter = cmbFormat.SelectedIndex == 1 ? "JPEG (*.jpg)|*.jpg" : "PDF (*.pdf)|*.pdf|JPEG (*.jpg)|*.jpg"
             };
             if (d.ShowDialog() != DialogResult.OK) return;
             try
             {
-                string ext = Path.GetExtension(d.FileName).ToLowerInvariant();
-                if (ext == ".pdf") PdfWriter.SaveJpegs(pages, d.FileName);
-                else if (ext == ".jpg" || ext == ".jpeg") File.WriteAllBytes(d.FileName, pages[currentPage]);
-                else { MessageBox.Show("Поддерживаются только .pdf и .jpg"); return; }
+                WriteScanTo(d.FileName);
                 lblScanStatus.Text = "Сохранено: " + d.FileName;
-                cfg.SaveDir = Path.GetDirectoryName(d.FileName);
-                Config.Save(cfg);
+                SetSaveDir(Path.GetDirectoryName(d.FileName));
             }
             catch (Exception ex) { MessageBox.Show("Ошибка сохранения: " + ex.Message); }
         }
